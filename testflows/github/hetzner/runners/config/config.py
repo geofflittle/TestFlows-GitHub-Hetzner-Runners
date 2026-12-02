@@ -50,6 +50,15 @@ yaml.add_implicit_resolver("!path", env_pattern, None, yaml.SafeLoader)
 yaml.add_constructor("!path", env_constructor, yaml.SafeLoader)
 
 
+def credential(name: str, variable: str):
+    """Return the systemd credential called name, or the environment variable when the service manager passed none."""
+    directory = os.getenv("CREDENTIALS_DIRECTORY")
+    if directory and os.path.isfile(os.path.join(directory, name)):
+        with open(os.path.join(directory, name)) as file:
+            return file.read().strip()
+    return os.getenv(variable)
+
+
 class LocationError(Exception):
     pass
 
@@ -117,9 +126,9 @@ class cloud:
 class Config:
     """Program configuration class."""
 
-    github_token: str = os.getenv("GITHUB_TOKEN")
+    github_token: str = credential("github_token", "GITHUB_TOKEN")
     github_repository: str = os.getenv("GITHUB_REPOSITORY")
-    hetzner_token: str = os.getenv("HETZNER_TOKEN")
+    hetzner_token: str = credential("hetzner_token", "HETZNER_TOKEN")
     ssh_key: str = os.path.expanduser("~/.ssh/id_rsa.pub")
     additional_ssh_keys: list[str] = None
     with_label: list[str] = None

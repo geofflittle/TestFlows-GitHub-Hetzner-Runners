@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import shlex
 import tempfile
 import webbrowser
 import time
@@ -44,7 +45,7 @@ from .server import (
 )
 from .servers import ssh_client as server_ssh_client
 from .servers import ssh_client_command as server_ssh_client_command
-from .service import command_options
+from .service import command_options, CREDENTIALS
 from .hclient import HClient as Client
 
 current_dir = os.path.dirname(__file__)
@@ -230,6 +231,8 @@ def deploy(args, config: Config, redeploy=False):
                 raw_config["config"]["additional_ssh_keys"] = list(
                     set(additional_ssh_keys)
                 )
+                for name in CREDENTIALS:
+                    raw_config["config"].pop(name, None)
                 write_config(file, raw_config)
                 file.flush()
             scp(
@@ -258,16 +261,19 @@ def install(args, config: Config, server: BoundServer = None):
     if server is None:
         server = get_server(config)
 
-    with Action("Installing service"):
+    with Action("Installing service"), tempfile.NamedTemporaryFile("w") as tokens:
+        tokens.write(f"{config.github_token}\n{config.hetzner_token}\n")
+        tokens.flush()
         command = f"\"su - ubuntu -c '"
+        command += "read -r GITHUB_TOKEN && read -r HETZNER_TOKEN"
+        command += " && export GITHUB_TOKEN HETZNER_TOKEN && "
         command += "github-hetzner-runners"
         command += command_options(
             config,
-            github_token=config.github_token,
             github_repository=config.github_repository,
-            hetzner_token=config.hetzner_token,
         )
         command += " service install -f'\""
+        command += f" < {shlex.quote(tokens.name)}"
 
         ssh(server, command)
 

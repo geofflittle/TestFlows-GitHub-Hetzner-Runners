@@ -13,23 +13,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import subprocess
 import sys
 import textwrap
 
 NAME = "github-hetzner-runners"
 SERVICE = f"/etc/systemd/system/{NAME}.service"
+CREDSTORE = "/etc/credstore"
+CREDENTIALS = ("github_token", "hetzner_token")
 
 from .actions import Action
 from .logger import decode_message
 from .config import config_vars
 
 
-def command_options(
-    config,
-    github_token="$GITHUB_TOKEN",
-    github_repository="$GITHUB_REPOSITORY",
-    hetzner_token="$HETZNER_TOKEN",
-):
+def credential_path(name):
+    """Return the root only file the service loads the credential called name from."""
+    return os.path.join(CREDSTORE, f"{NAME}.{name}")
+
+
+def command_options(config, github_repository="$GITHUB_REPOSITORY"):
     """Build service install command options not including:
 
     --github-token
@@ -38,9 +41,7 @@ def command_options(
     --ssh-key
     """
     command = ""
-    command += f" --github-token {github_token}"
     command += f" --github-repository {github_repository}"
-    command += f" --hetzner-token {hetzner_token}"
     command += f" --config {config.config_file}" if config.config_file else ""
     command += f" --recycle " + ("on" if config.recycle else "off")
     command += f" --end-of-life {config.end_of_life}" if config.end_of_life else ""
@@ -98,6 +99,26 @@ def install(args, config):
             f"rm -rf {config.logger_config['handlers']['rotating_logfile']['filename']}*"
         )
 
+    with Action(f"Writing credentials to {CREDSTORE}"):
+        os.system(f"sudo mkdir -p -m 700 {CREDSTORE}")
+        for name in CREDENTIALS:
+            subprocess.run(
+                [
+                    "sudo",
+                    "install",
+                    "-m",
+                    "600",
+                    "-o",
+                    "root",
+                    "-g",
+                    "root",
+                    "/dev/stdin",
+                    credential_path(name),
+                ],
+                input=getattr(config, name),
+                text=True,
+            )
+
     with Action(f"Installing {SERVICE}"):
         binary = os.path.join(
             current_dir, "bin", "github-hetzner-runners --service-mode"
@@ -113,10 +134,10 @@ def install(args, config):
             "Restart=always\n"
             "KillSignal=SIGINT\n"
             "TimeoutStopSec=90\n"
-            f"Environment=GITHUB_TOKEN={config.github_token}\n"
             f"Environment=GITHUB_REPOSITORY={config.github_repository}\n"
-            f"Environment=HETZNER_TOKEN={config.hetzner_token}\n"
         )
+        for name in CREDENTIALS:
+            contents += f"LoadCredential={name}:{credential_path(name)}\n"
         # add all other environment variables used inside the config file
         for var, value in config_vars.items():
             if var in ["GITHUB_TOKEN", "GITHUB_REPOSITORY", "HETZNER_TOKEN"]:
@@ -151,6 +172,10 @@ def uninstall(args, config=None):
 
     with Action(f"Removing {SERVICE}"):
         os.system(f"sudo rm -f {SERVICE}")
+
+    with Action(f"Removing credentials from {CREDSTORE}"):
+        for name in CREDENTIALS:
+            os.system(f"sudo rm -f {credential_path(name)}")
 
     with Action("Reloading systemd"):
         os.system("sudo systemctl daemon-reload")
