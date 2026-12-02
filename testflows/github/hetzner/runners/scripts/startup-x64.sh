@@ -53,7 +53,7 @@ fi
 tar xzf "./${ACTIONS_RUNNER_FILE}"
 
 echo "Configure runner"
-# Use SERVER_NAME if provided (required for recycle_without_rebuild), fall back to hostname
+# Use SERVER_NAME if provided, fall back to hostname
 RUNNER_NAME="${SERVER_NAME:-$(hostname)}-${SERVER_TYPE_NAME}-${SERVER_LOCATION_NAME}"
 ./config.sh --unattended --replace --url https://github.com/${GITHUB_REPOSITORY} --token ${GITHUB_RUNNER_TOKEN} --name "${RUNNER_NAME}" --runnergroup "${GITHUB_RUNNER_GROUP}" --labels "${GITHUB_RUNNER_LABELS}" --work _work --ephemeral
 
