@@ -18,7 +18,7 @@ from hcloud.servers.client import BoundServer
 from .hclient import HClient as Client
 from .actions import Action
 from .config import Config, check_ssh_key, check_setup_script
-from .server import wait_ready, wait_ssh, ssh
+from .server import wait_ready, wait_ssh, ssh, host_key_user_data
 
 
 def delete(args, config: Config):
@@ -99,6 +99,7 @@ def create_snapshot(args, config: Config, timeout=60):
             server_type=args.create_snapshot_server_type,
             image=args.create_snapshot_server_image,
             ssh_keys=ssh_keys,
+            user_data=host_key_user_data(args.create_snapshot_server_name),
         )
         server: BoundServer = response.server
 

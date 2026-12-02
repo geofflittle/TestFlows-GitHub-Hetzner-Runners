@@ -18,6 +18,9 @@ import socket
 import ipaddress
 import subprocess
 import signal
+import tempfile
+
+import yaml
 
 from datetime import datetime, timezone
 from collections import namedtuple
@@ -30,6 +33,8 @@ from .actions import Action
 from .shell import shell
 
 ServerAge = namedtuple("ServerAge", "days hours minutes seconds")
+
+known_hosts_dir = os.path.expanduser("~/.github-hetzner-runners/known_hosts")
 
 
 class MockServer(Server):
@@ -127,10 +132,39 @@ def wait_ssh(server: Server, timeout: float):
             time.sleep(5)
 
 
+def host_key_options(server_name: str):
+    """Return the ssh options that check the host key pinned for the server."""
+    known_hosts = os.path.join(known_hosts_dir, server_name)
+    return f'-o "StrictHostKeyChecking yes" -o "UserKnownHostsFile={known_hosts}" -o "HostKeyAlias={server_name}"'
+
+
+def host_key_user_data(server_name: str):
+    """Pin a new host key for the server and return the cloud-config user data that installs it."""
+    os.makedirs(known_hosts_dir, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory() as work:
+        key = os.path.join(work, "key")
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key],
+            check=True,
+        )
+        with open(key) as file:
+            private = file.read()
+        with open(f"{key}.pub") as file:
+            public = file.read().strip()
+    with open(os.path.join(known_hosts_dir, server_name), "w") as file:
+        file.write(f"{server_name} {public}\n")
+    cloud_config = {
+        "ssh_deletekeys": True,
+        "ssh_genkeytypes": [],
+        "ssh_keys": {"ed25519_private": private, "ed25519_public": public},
+    }
+    return "#cloud-config\n" + yaml.safe_dump(cloud_config)
+
+
 def ssh_command(server: Server, options: str = ""):
     """Return ssh command."""
     ip = ip_address(server=server)
-    return f'ssh -q -o "StrictHostKeyChecking no" -o "UserKnownHostsFile=/dev/null" {options}{" " if options else ""}root@{ip}'
+    return f'ssh -q {host_key_options(server.name)} {options}{" " if options else ""}root@{ip}'
 
 
 def ssh(server: Server, cmd: str, *args, stacklevel=3, **kwargs):
@@ -144,9 +178,9 @@ def ssh(server: Server, cmd: str, *args, stacklevel=3, **kwargs):
     )
 
 
-def scp(source: str, destination: str, *args, **kwargs):
+def scp(server: Server, source: str, destination: str, *args, **kwargs):
     """Execute copy over SSH."""
-    scp_command = f'scp -q -o "StrictHostKeyChecking no" -o "UserKnownHostsFile=/dev/null" {source} {destination}'
+    scp_command = f"scp -q {host_key_options(server.name)} {source} {destination}"
     return shell(f"{scp_command}", *args, **kwargs)
 
 

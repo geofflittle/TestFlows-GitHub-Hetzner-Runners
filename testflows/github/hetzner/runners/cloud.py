@@ -32,7 +32,16 @@ from .config import (
 )
 from . import __version__
 
-from .server import wait_ready, wait_ssh, ssh, scp, ip_address, ssh_tunnel, MockServer
+from .server import (
+    wait_ready,
+    wait_ssh,
+    ssh,
+    scp,
+    ip_address,
+    ssh_tunnel,
+    MockServer,
+    host_key_user_data,
+)
 from .servers import ssh_client as server_ssh_client
 from .servers import ssh_client_command as server_ssh_client_command
 from .service import command_options
@@ -156,6 +165,7 @@ def deploy(args, config: Config, redeploy=False):
                 image=config.cloud.deploy.image,
                 location=config.cloud.deploy.location,
                 ssh_keys=ssh_keys,
+                user_data=host_key_user_data(server_name),
             )
             server: BoundServer = response.server
 
@@ -188,6 +198,7 @@ def deploy(args, config: Config, redeploy=False):
         if config.scripts:
             with Action(f"Copying custom scripts {config.scripts}"):
                 scp(
+                    server=server,
                     source=os.path.join(config.scripts, "*.sh"),
                     destination=f"root@{ip}:{deploy_scripts_folder}.",
                 )
@@ -222,6 +233,7 @@ def deploy(args, config: Config, redeploy=False):
                 write_config(file, raw_config)
                 file.flush()
             scp(
+                server=server,
                 source=file.name,
                 destination=f"root@{ip}:{deploy_configs_folder}config.yaml",
             )
@@ -336,6 +348,7 @@ def download_log(args, config: Config, server: BoundServer = None):
     ip = ip_address(server)
     with Action(f"Downloading log from {server.name} to {args.output}"):
         scp(
+            server=server,
             source=f"root@{ip}:{os.path.join(tempfile.gettempdir(), 'github-hetzner-runners.log')}",
             destination=args.output,
         )
