@@ -37,10 +37,9 @@ from .scale_up import (
     uid,
     StandbyRunner,
     ScaleUpFailureMessage,
-    get_runner_server_name,
 )
 from .logger import logger
-from .server import age
+from .server import age, get_runner_server_name
 from .config import Config
 from .hclient import HClient as Client
 from .ordered_set import OrderedSet as set
