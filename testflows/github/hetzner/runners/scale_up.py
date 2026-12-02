@@ -1128,7 +1128,9 @@ def get_total_server_count(servers, futures=None):
     """
     count = len(servers)
     if futures:
-        count += len(futures)
+        count += sum(
+            1 for future in futures if not getattr(future, "refused", False)
+        )
     return count
 
 
@@ -1150,6 +1152,7 @@ def get_server_count_with_labels(servers, label_set, futures=None):
             1
             for future in futures
             if hasattr(future, "server_labels")
+            and not getattr(future, "refused", False)
             and label_set.issubset(future.server_labels)
         )
 
@@ -1365,8 +1368,9 @@ def scale_up(
                                 server_volumes,
                                 labels,
                             )
+                            future.refused = True
                             futures.append(future)
-                            raise StopIteration("maximum number of servers reached")
+                            return
 
                 # Check label-specific limits
                 if max_servers_for_label:
@@ -1394,6 +1398,7 @@ def scale_up(
                                 server_volumes,
                                 labels,
                             )
+                            future.refused = True
                             futures.append(future)
                             return
 
