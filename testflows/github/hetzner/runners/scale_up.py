@@ -13,8 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import json
 import time
 import queue
+import shlex
+import base64
 import logging
 import threading
 
@@ -40,7 +43,6 @@ from .constants import (
     recycle_timestamp_label,
 )
 
-from .server import wait_ssh, ssh, get_runner_server_name
 from .ordered_set import OrderedSet as set
 
 from hcloud import APIException
@@ -141,124 +143,93 @@ def get_runner_server_type_and_location(runner_name: str):
     return server_type, server_location
 
 
-def server_setup(
-    server: BoundServer,
+def github_headers(github_token: str):
+    """Return the headers of a GitHub REST API request."""
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {github_token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def runner_user_data(
+    server_name: str,
+    server_type: ServerType,
+    server_location: Location,
     setup_script: str,
     startup_script: str,
     github_token: str,
     github_repository: str,
-    runner_labels: str,
-    timeout: float = 60,
+    labels: list[str],
 ):
-    """Setup new server instance."""
-    cache_volume_name = "cache"
+    """Register a just in time runner for the server and return its id and the user data that starts it."""
+    location_name = server_location.name if server_location else ""
+    runner_name = "-".join(
+        part for part in (server_name, server_type.name, location_name) if part
+    )
 
-    with Action("Wait for SSH connection to be ready", server_name=server.name):
-        wait_ssh(server=server, timeout=timeout)
-
-    with Action("Getting registration token for the runner", server_name=server.name):
-        content, resp = request(
-            f"https://api.github.com/repos/{github_repository}/actions/runners/registration-token",
+    with Action(
+        "Generating just in time runner configuration", server_name=server_name
+    ):
+        content, _ = request(
+            f"https://api.github.com/repos/{github_repository}/actions/runners/generate-jitconfig",
             headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {github_token}",
-                "X-GitHub-Api-Version": "2022-11-28",
+                **github_headers(github_token),
+                "Content-Type": "application/json",
             },
-            data={},
+            data=json.dumps(
+                {
+                    "name": runner_name,
+                    "runner_group_id": 1,
+                    "labels": labels,
+                    "work_folder": "_work",
+                }
+            ).encode("utf-8"),
             format="json",
-        )
-        GITHUB_RUNNER_TOKEN = content["token"]
-
-    with Action("Resizing and mounting volumes", server_name=server.name):
-        if server.volumes:
-            ssh(
-                server,
-                "'sudo echo \"name,id,size,mount,device,used,free,usage\" > /etc/hetzner-volumes'",
-                stacklevel=5,
-            )
-
-        cache_volume_found = False
-
-        for volume in sorted(server.volumes, key=lambda v: v.name):
-            volume_name = get_volume_name(volume.name)
-            ssh(
-                server,
-                (
-                    f"'sudo mkdir -p /mnt/{volume_name} "
-                    f"&& sudo umount {volume.linux_device} 2>/dev/null || true"
-                    f"&& sudo e2fsck -f -y {volume.linux_device} || true "
-                    f"&& sudo e2fsck -f -y {volume.linux_device} "
-                    f"&& sudo resize2fs {volume.linux_device} "
-                    f"&& sudo mount -o discard,defaults {volume.linux_device} /mnt/{volume_name} "
-                    f'&& sudo echo "{volume.name},{volume.id},{volume.size}GB,/mnt/{volume_name},{volume.linux_device},$(df -h /mnt/{volume_name} | awk "NR==2 {{print \\$3\\",\\"\\$4\\",\\"\\$5}}")" >> /etc/hetzner-volumes\''
-                ),
-                stacklevel=5,
-            )
-
-            if not cache_volume_found and volume_name.startswith("cache"):
-                cache_volume_name = volume_name
-                cache_volume_found = True
-                with Action(
-                    "Mounting apt-archives and apt-lists cache", server_name=server.name
-                ):
-                    ssh(
-                        server,
-                        (
-                            f"'sudo mkdir -p /mnt/{volume_name}/apt-archives /mnt/{volume_name}/apt-lists /var/cache/apt/archives /var/lib/apt/lists "
-                            f"&& sudo mount --bind /mnt/{volume_name}/apt-archives /var/cache/apt/archives "
-                            f"&& sudo mount --bind /mnt/{volume_name}/apt-lists /var/lib/apt/lists'"
-                        ),
-                        stacklevel=5,
-                    )
-
-                with Action(
-                    "Check apt-lists validity and clear if invalid",
-                    server_name=server.name,
-                ):
-                    ssh(
-                        server,
-                        (
-                            "'if ! sudo apt-get update -qq; then "
-                            'echo "APT update failed, clearing lists and retrying..."; '
-                            "sudo rm -rf /var/lib/apt/lists/* && "
-                            "sudo mkdir -p /var/lib/apt/lists && "
-                            "sudo apt-get update; "
-                            "fi'"
-                        ),
-                        stacklevel=5,
-                    )
-
-    with Action(f"Executing {os.path.basename(setup_script)} script", server_name=server.name):
-        ssh(
-            server,
-            f'CACHE_DIR="/mnt/{cache_volume_name}" bash -s  < {setup_script}',
-            stacklevel=5,
+            method="POST",
         )
 
-    with Action("Updating volumes permissions", server_name=server.name):
-        for volume in server.volumes:
-            volume_name = get_volume_name(volume.name)
-            ssh(
-                server,
-                (f"'sudo chown ubuntu:ubuntu /mnt/{volume_name}'"),
-                stacklevel=5,
-            )
+    def encoded(path: str):
+        with open(path, "rb") as file:
+            return base64.b64encode(file.read()).decode("ascii")
 
-    with Action(f"Executing {os.path.basename(startup_script)} script", server_name=server.name):
-        ssh(
-            server,
-            f"'sudo -u ubuntu "
-            f'CACHE_DIR="/mnt/{cache_volume_name}" '
-            f'GITHUB_REPOSITORY="{github_repository}" '
-            f'GITHUB_RUNNER_TOKEN="{GITHUB_RUNNER_TOKEN}" '
-            f"GITHUB_RUNNER_GROUP=Default "
-            f'GITHUB_RUNNER_LABELS="{runner_labels}" '
-            f'SERVER_NAME="{server.name}" '
-            f'SERVER_ID="{server.id}" '
-            f'SERVER_TYPE_NAME="{server.server_type.name}" '
-            f'SERVER_LOCATION_NAME="{server.location.name}" '
-            f"bash -s' < {startup_script}",
-            stacklevel=5,
+    environment = " ".join(
+        f"{key}={shlex.quote(value)}"
+        for key, value in {
+            "CACHE_DIR": "/mnt/cache",
+            "GITHUB_REPOSITORY": github_repository,
+            "GITHUB_RUNNER_LABELS": ",".join(labels),
+            "SERVER_NAME": server_name,
+            "SERVER_TYPE_NAME": server_type.name,
+            "SERVER_LOCATION_NAME": location_name,
+            "GITHUB_JIT_CONFIG": content["encoded_jit_config"],
+        }.items()
+    )
+    user_data = (
+        "#!/bin/bash\n"
+        "set -e\n"
+        'work="$(mktemp -d)"\n'
+        f'echo {encoded(setup_script)} | base64 -d > "$work/setup.sh"\n'
+        f'echo {encoded(startup_script)} | base64 -d > "$work/startup.sh"\n'
+        'CACHE_DIR=/mnt/cache bash -s < "$work/setup.sh"\n'
+        f'cd /home/ubuntu && sudo -u ubuntu env {environment} bash -s < "$work/startup.sh"\n'
+    )
+    return content["runner"]["id"], user_data
+
+
+def delete_runner(
+    runner_id: int, server_name: str, github_token: str, github_repository: str
+):
+    """Delete the runner registered for a server that did not start."""
+    with Action(
+        f"Deleting runner {runner_id} of server {server_name}",
+        server_name=server_name,
+        ignore_fail=True,
+    ):
+        request(
+            f"https://api.github.com/repos/{github_repository}/actions/runners/{runner_id}",
+            headers=github_headers(github_token),
+            method="DELETE",
         )
 
 
@@ -781,6 +752,7 @@ def create_server(
 
                 with volumes_lock:
                     server_bound_volumes: list[BoundVolume] = []
+                    runner_id = None
                     try:
                         if server_volumes:
                             with Action(
@@ -798,6 +770,17 @@ def create_server(
                                     volumes,
                                 )
 
+                        runner_id, user_data = runner_user_data(
+                            server_name=name,
+                            server_type=server_type,
+                            server_location=server_location,
+                            setup_script=setup_script,
+                            startup_script=startup_script,
+                            github_token=github_token,
+                            github_repository=github_repository,
+                            labels=labels,
+                        )
+
                         with Action(
                             f"Creating server {name} with labels {labels} of {server_type} in {'None' if not server_location else server_location.name}",
                             stacklevel=3,
@@ -813,6 +796,7 @@ def create_server(
                                 ssh_keys=ssh_keys,
                                 labels=server_labels,
                                 public_net=server_net_config,
+                                user_data=user_data,
                             )
                             server: BoundServer = response.server
                             server.volumes = server_bound_volumes
@@ -824,6 +808,13 @@ def create_server(
                         for volume in server_bound_volumes:
                             # mark server bound volume as not attached to any server
                             volume.server = None
+                        if runner_id is not None:
+                            delete_runner(
+                                runner_id=runner_id,
+                                server_name=name,
+                                github_token=github_token,
+                                github_repository=github_repository,
+                            )
                         raise
 
                 metrics.record_server_creation(
@@ -845,17 +836,6 @@ def create_server(
             finally:
                 if semaphore is not None:
                     semaphore.release()
-
-    setup_worker_pool.submit(
-        server_setup,
-        server=response.server,
-        setup_script=setup_script,
-        startup_script=startup_script,
-        github_token=github_token,
-        github_repository=github_repository,
-        runner_labels=",".join(labels),
-        timeout=timeout,
-    )
 
 
 def recycle_server(
@@ -907,29 +887,37 @@ def recycle_server(
         server.name = name
         server.labels = merged_labels
 
+    runner_id, user_data = runner_user_data(
+        server_name=name,
+        server_type=server.server_type,
+        server_location=server.location,
+        setup_script=setup_script,
+        startup_script=startup_script,
+        github_token=github_token,
+        github_repository=github_repository,
+        labels=labels,
+    )
+
     with Action(f"Rebuilding recycled server {server.name} image", server_name=name):
         try:
-            server.rebuild(image=server_image).action.wait_until_finished(
-                max_retries=timeout
+            server.rebuild(
+                image=server_image, user_data=user_data
+            ).action.wait_until_finished(max_retries=timeout)
+        except Exception as exc:
+            delete_runner(
+                runner_id=runner_id,
+                server_name=name,
+                github_token=github_token,
+                github_repository=github_repository,
             )
-        except APIException as exc:
+            if not isinstance(exc, APIException):
+                raise
             # Re-raise with context since Hetzner's server_error has message=None
             raise APIException(
                 code=exc.code,
                 message=f"error while rebuilding recycled server {server.name}: {exc.message}",
                 details=getattr(exc, "details", None),
             ) from exc
-
-    setup_worker_pool.submit(
-        server_setup,
-        server=server,
-        setup_script=setup_script,
-        startup_script=startup_script,
-        github_token=github_token,
-        github_repository=github_repository,
-        runner_labels=",".join(labels),
-        timeout=timeout,
-    )
 
 
 def count_available_runners(runners: list[SelfHostedActionsRunner], labels: list[str]):
