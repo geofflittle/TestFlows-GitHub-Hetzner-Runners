@@ -152,6 +152,40 @@ def github_headers(github_token: str):
     }
 
 
+def volume_setup(volumes: list[BoundVolume]):
+    """Return the cache directory and the root shell lines that mount each volume at /mnt/<name> and put apt's caches on the first cache volume."""
+    cache_dir = "/mnt/cache"
+    if not volumes:
+        return cache_dir, ""
+
+    lines = ['echo "name,id,size,mount,device,used,free,usage" > /etc/hetzner-volumes']
+    cache_found = False
+    for volume in sorted(volumes, key=lambda v: v.name):
+        mount = f"/mnt/{get_volume_name(volume.name)}"
+        device = shlex.quote(volume.linux_device)
+        lines += [
+            f"mkdir -p {mount}",
+            f"umount {device} 2>/dev/null || true",
+            f"e2fsck -f -y {device} || true",
+            f"e2fsck -f -y {device}",
+            f"resize2fs {device}",
+            f"mount -o discard,defaults {device} {mount}",
+            f"chown ubuntu:ubuntu {mount}",
+            f'echo "{volume.name},{volume.id},{volume.size}GB,{mount},{volume.linux_device},'
+            f'$(df -h {mount} | awk \'NR==2 {{print $3","$4","$5}}\')" >> /etc/hetzner-volumes',
+        ]
+        if not cache_found and get_volume_name(volume.name).startswith("cache"):
+            cache_found = True
+            cache_dir = mount
+            lines += [
+                f"mkdir -p {mount}/apt-archives {mount}/apt-lists /var/cache/apt/archives /var/lib/apt/lists",
+                f"mount --bind {mount}/apt-archives /var/cache/apt/archives",
+                f"mount --bind {mount}/apt-lists /var/lib/apt/lists",
+                "if ! apt-get update -qq; then rm -rf /var/lib/apt/lists/* && mkdir -p /var/lib/apt/lists && apt-get update; fi",
+            ]
+    return cache_dir, "".join(f"{line}\n" for line in lines)
+
+
 def runner_user_data(
     server_name: str,
     server_type: ServerType,
@@ -161,6 +195,7 @@ def runner_user_data(
     github_token: str,
     github_repository: str,
     labels: list[str],
+    volumes: list[BoundVolume],
 ):
     """Register a just in time runner for the server and return its id and the user data that starts it."""
     location_name = server_location.name if server_location else ""
@@ -193,10 +228,11 @@ def runner_user_data(
         with open(path, "rb") as file:
             return base64.b64encode(file.read()).decode("ascii")
 
+    cache_dir, mounts = volume_setup(volumes)
     environment = " ".join(
         f"{key}={shlex.quote(value)}"
         for key, value in {
-            "CACHE_DIR": "/mnt/cache",
+            "CACHE_DIR": cache_dir,
             "GITHUB_REPOSITORY": github_repository,
             "GITHUB_RUNNER_LABELS": ",".join(labels),
             "SERVER_NAME": server_name,
@@ -211,7 +247,8 @@ def runner_user_data(
         'work="$(mktemp -d)"\n'
         f'echo {encoded(setup_script)} | base64 -d > "$work/setup.sh"\n'
         f'echo {encoded(startup_script)} | base64 -d > "$work/startup.sh"\n'
-        'CACHE_DIR=/mnt/cache bash -s < "$work/setup.sh"\n'
+        f"{mounts}"
+        f'CACHE_DIR={shlex.quote(cache_dir)} bash -s < "$work/setup.sh"\n'
         f"export ACTIONS_RUNNER_INPUT_JITCONFIG={shlex.quote(content['encoded_jit_config'])}\n"
         f'cd /home/ubuntu && sudo -u ubuntu --preserve-env=ACTIONS_RUNNER_INPUT_JITCONFIG env {environment} bash -s < "$work/startup.sh"\n'
     )
@@ -780,6 +817,7 @@ def create_server(
                             github_token=github_token,
                             github_repository=github_repository,
                             labels=labels,
+                            volumes=server_bound_volumes,
                         )
 
                         with Action(
@@ -897,6 +935,7 @@ def recycle_server(
         github_token=github_token,
         github_repository=github_repository,
         labels=labels,
+        volumes=server.volumes,
     )
 
     with Action(f"Rebuilding recycled server {server.name} image", server_name=name):
