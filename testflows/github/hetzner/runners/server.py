@@ -164,7 +164,7 @@ def host_key_user_data(server_name: str):
 def ssh_command(server: Server, options: str = ""):
     """Return ssh command."""
     ip = ip_address(server=server)
-    return f'ssh -q {host_key_options(server.name)} {options}{" " if options else ""}root@{ip}'
+    return f'ssh -o LogLevel=ERROR {host_key_options(server.name)} {options}{" " if options else ""}root@{ip}'
 
 
 def ssh(server: Server, cmd: str, *args, stacklevel=3, **kwargs):
@@ -180,7 +180,7 @@ def ssh(server: Server, cmd: str, *args, stacklevel=3, **kwargs):
 
 def scp(server: Server, source: str, destination: str, *args, **kwargs):
     """Execute copy over SSH."""
-    scp_command = f"scp -q {host_key_options(server.name)} {source} {destination}"
+    scp_command = f"scp -o LogLevel=ERROR {host_key_options(server.name)} {source} {destination}"
     return shell(f"{scp_command}", *args, **kwargs)
 
 
