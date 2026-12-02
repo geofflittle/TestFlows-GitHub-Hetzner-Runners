@@ -202,9 +202,9 @@ def runner_user_data(
             "SERVER_NAME": server_name,
             "SERVER_TYPE_NAME": server_type.name,
             "SERVER_LOCATION_NAME": location_name,
-            "GITHUB_JIT_CONFIG": content["encoded_jit_config"],
         }.items()
     )
+    # The runner reads its jit config from this variable, masks it and removes it from the environment its jobs inherit.
     user_data = (
         "#!/bin/bash\n"
         "set -e\n"
@@ -212,7 +212,8 @@ def runner_user_data(
         f'echo {encoded(setup_script)} | base64 -d > "$work/setup.sh"\n'
         f'echo {encoded(startup_script)} | base64 -d > "$work/startup.sh"\n'
         'CACHE_DIR=/mnt/cache bash -s < "$work/setup.sh"\n'
-        f'cd /home/ubuntu && sudo -u ubuntu env {environment} bash -s < "$work/startup.sh"\n'
+        f"export ACTIONS_RUNNER_INPUT_JITCONFIG={shlex.quote(content['encoded_jit_config'])}\n"
+        f'cd /home/ubuntu && sudo -u ubuntu --preserve-env=ACTIONS_RUNNER_INPUT_JITCONFIG env {environment} bash -s < "$work/startup.sh"\n'
     )
     return content["runner"]["id"], user_data
 

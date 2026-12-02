@@ -51,4 +51,5 @@ fi
 tar xzf "./${ACTIONS_RUNNER_FILE}"
 
 echo "Start runner"
-screen -d -m bash -c './run.sh --jitconfig "$GITHUB_JIT_CONFIG"; sudo poweroff'
+# The runner takes its jit config from ACTIONS_RUNNER_INPUT_JITCONFIG in the environment.
+screen -d -m bash -c './run.sh; sudo poweroff'
